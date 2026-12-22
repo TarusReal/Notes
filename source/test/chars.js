@@ -1,0 +1,64 @@
+// Anything that can be typed in normal text must be typeable in a math zone.
+const { launch, openPdf } = require('./harness');
+const only = process.argv[2];
+(async () => {
+  const { browser, page, errors } = await launch({ width: 1300, height: 950 });
+  await openPdf(page, __dirname + '/sample.pdf');
+  const box = await page.locator('.page').first().boundingBox();
+  const cdp = await page.context().newCDPSession(page);
+  const start = async () => {
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    await page.evaluate(() => { const p = window.__pdfnotes.S.pages[0]; p.objects = []; window.__pdfnotes.renderObjects(p); });
+    await page.keyboard.press('t'); await page.mouse.click(box.x + 100, box.y + 200); await page.waitForSelector('.rich-editor'); await page.waitForTimeout(80);
+    await page.keyboard.down('Alt'); await page.keyboard.press('NumpadAdd'); await page.keyboard.up('Alt'); await page.waitForTimeout(150);
+  };
+  const results = [];
+  const val = () => page.evaluate(() => { const m = document.querySelector('.rich-editor math-field'); return m ? `${m.getValue('latex')}   [${m.mode}]` : '(no zone)'; });
+  const done = async () => {
+    await page.keyboard.press('Escape'); await page.waitForTimeout(350);
+    return page.evaluate(() => { const o = window.__pdfnotes.S.pages[0].objects.find((x) => x.type === 'text'); return o ? { text: o.text, math: o.math.map((m) => m.latex + (m.outline ? '' : ' !!NOT DRAWN')).join(' ; '), w: Math.round(o.w * 10) / 10 } : null; });
+  };
+  const altgr = async (key, code) => { const b = { modifiers: 0, key, code, windowsVirtualKeyCode: 0 }; await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: key, unmodifiedText: key, ...b }); await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...b }); };
+  const show = async (name, fn) => { if (only && !name.includes(only)) return; await start(); await fn(); await page.waitForTimeout(60); const v = await val(); const d = await done();
+    // read the equation back as plain characters: it must be exactly what was typed (unless a rule applies)
+    const plain = d && d.math.replace(/\\ /g, '\u0001').replace(/\\char"22 ?/g, '"').replace(/\^\{\\prime\}/g, "'").replace(/\\([#$%&])/g, '$1').replace(/\\(lbrace|rbrace|lbrack|rbrack|backslash|sim|euro|S|degree|ldots) ?/g, (_a, n) => ({ lbrace: '{', rbrace: '}', lbrack: '[', rbrack: ']', backslash: '\\', sim: '~', euro: '€', S: '§', degree: '°', ldots: '…' })[n]).replace(/ /g, '').replace(/\u0001/g, ' ');
+    const want = name.startsWith('char ') || name.startsWith('uni ') ? name.replace(/^\w+ /, '') : name.startsWith('str ') ? name.slice(4) : null;
+    const rule = /a[*^_/]b|²|x\/y|foo/.test(name);
+    const ok = d && !/NOT DRAWN/.test(d.math) && (want === null || rule || plain === want);
+    results.push(ok); console.log(ok ? 'PASS' : 'FAIL', name.padEnd(26), '|', v, '|', JSON.stringify(d), ok ? '' : `read back: ${JSON.stringify(plain)}`); };
+  const T = (s) => () => page.keyboard.type(s, { delay: 15 });
+  for (const c of '!"#$%&\'()*+,-./:;<=>?@[]^_`{|}~') await show('char a' + c + 'b', T('a' + c + 'b'));
+  for (const c of ['ä', 'Ö', 'ß', 'é', '€', '§', '°', '²', 'µ', '–', '„', '…', 'ж', '日', '😀']) await show('uni a' + c + 'b', T('a' + c + 'b'));
+  for (const s of ['a   b', '   a', 'a + b', 'a =  b', 'if x > 0 then y', 'Hello, World! (test)', 'a) foo', ':)', '[0,1)', ']0,1[', 'say "hi" now', "don't", '100 % of $5', 'a::b', 'x/y  z', 'C:\\ temp', '\\foo ', 'user@mail.com', 'a  ']) await show('str ' + s, T(s));
+  for (const [k, c] of [['\\', 'Minus'], ['{', 'Digit7'], ['[', 'Digit8'], [']', 'Digit9'], ['}', 'Digit0'], ['@', 'KeyQ'], ['€', 'KeyE'], ['~', 'BracketRight'], ['|', 'IntlBackslash']]) await show('altgr ' + k, async () => { await T('a')(); await altgr(k, c); await T(k === '\\' ? 'alpha ' : 'b')(); });
+  await show('altgr sqrt', async () => { await altgr('\\', 'Minus'); await T('sqrt x+1')(); });
+  const dead = async (text) => { await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Dead', code: 'Backquote', windowsVirtualKeyCode: 220 }); await cdp.send('Input.insertText', { text }); };
+  await show('dead ^2', async () => { await T('x')(); await dead('^2'); await T(' ')(); });
+  await show('dead ^ then 2', async () => { await T('x')(); await dead('^'); await T('2 ')(); });
+  await show('dead ê', async () => { await T('x')(); await dead('ê'); });
+  await show('ime', async () => { await T('a')(); await cdp.send('Input.imeSetComposition', { text: '´', selectionStart: 1, selectionEnd: 1 }); await cdp.send('Input.insertText', { text: 'é' }); await T('b')(); });
+  const paste = (t) => page.evaluate((t) => { const mf = document.querySelector('.rich-editor math-field'); const dt = new DataTransfer(); dt.setData('text/plain', t); const tgt = mf.shadowRoot.activeElement || mf; tgt.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, composed: true, cancelable: true })); }, t);
+  await show('paste words', () => paste('Hello big  world, 5% & more'));
+  await show('paste lines', () => paste('one two\nthree'));
+  await show('paste latex', () => paste('\\frac{a}{b}'));
+  const P = async (...ks) => { for (const k of ks) { if (k.length > 1 && !/^(Enter|Arrow|Backspace|Home|End|Delete|Control|Shift)/.test(k)) await T(k)(); else await page.keyboard.press(k); await page.waitForTimeout(30); } };
+  await show('enter x2', () => P('aa', 'Enter', 'Enter', 'bb'));
+  await show('enter split', () => P('abcd', 'ArrowLeft', 'ArrowLeft', 'Enter', 'xx'));
+  await show('enter split row2', () => P('ab', 'Enter', 'cdef', 'ArrowLeft', 'ArrowLeft', 'Enter', 'xx'));
+  await show('enter in fraction', () => P('x/y ', 'ArrowLeft', 'Enter', 'zz'));
+  await show('backspace joins', () => P('ab', 'Enter', 'cd', 'ArrowLeft', 'ArrowLeft', 'Backspace', 'xx'));
+  await show('backspace empty row', () => P('ab', 'Enter', 'Backspace', 'cd'));
+  await show('delete spaces', () => P('a   ', 'Backspace', 'Backspace', 'bb'));
+  await show('spaces in fraction', () => P('x/y ', 'ArrowLeft', 'a  b'));
+  await show('join row3', () => P('ab', 'Enter', 'cd', 'Enter', 'ef', 'ArrowLeft', 'ArrowLeft', 'Backspace', 'xx'));
+  await show('enter in matrix', () => P('\\pmatrix ', 'a', 'Enter', 'b'));
+  await show('blank lines', () => P('ab', 'Enter', 'Enter', 'Enter', 'cd'));
+  await show('enter leading', () => P('ab', 'Home', 'Enter', 'xx'));
+  await show('unicode name', T('\\foo+\\alpha2 \\frac '));
+  await show('bracket fraction', T('(a/b)^2 +(x+1)/(y+2) '));
+  await show('undo', () => P('ab  c', 'Control+z', 'Control+z', 'dd'));
+  await show('textmode', async () => { await T('x ')(); await page.click('#eqText'); await T('if "a"  & 5% {b} $ \\ ^_~#')(); });
+  console.log('errors:', errors.filter((e) => !e.includes('404')).slice(0, 8));
+  console.log(results.every(Boolean) ? `all ${results.length} passed` : 'SOME FAILED');
+  await browser.close();
+})().catch((e) => { console.error(e); process.exit(1); });

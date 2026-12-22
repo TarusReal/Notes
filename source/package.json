@@ -1,0 +1,26 @@
+{
+  "name": "pdfnotes",
+  "version": "1.1.0",
+  "description": "A PDF reader you can also write on: text with equations, pasted images, shapes and axes, saved back into the PDF.",
+  "main": "main.js",
+  "scripts": {
+    "vendor": "node scripts/copy-vendor.js",
+    "start": "npm run vendor && electron .",
+    "package-win": "npm run vendor && node scripts/package-win.js",
+    "test": "node test/run-all.js --app"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@pdf-lib/fontkit": "^1.1.1",
+    "dejavu-fonts-ttf": "^2.37.3",
+    "mathjax": "^4.1.3",
+    "mathlive": "^0.111.4",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "resedit": "^2.0.3"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2"
+  }
+}
